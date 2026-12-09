@@ -309,7 +309,11 @@ fn expand_glob(path: &Path, pattern: &glob::Pattern) -> Vec<PathBuf> {
         /// The matches.
         found: Vec<PathBuf>,
     }
-    let is_glob = |part: &std::path::Component<'_>| part.as_os_str().to_str().is_none_or(|part| part.contains(['*', '?', '[']));
+    // Only a directory or file name can hold a glob. A Windows prefix such as `\\?\C:`, a canonical path's, has a `?` that is not one.
+    let is_glob = |part: &std::path::Component<'_>| match part {
+        std::path::Component::Normal(name) => name.to_str().is_none_or(|name| name.contains(['*', '?', '['])),
+        _ => false,
+    };
     let fixed: PathBuf = path.components().take_while(|part| !is_glob(part)).collect();
     let parts_after = path.components().count() - fixed.components().count();
     let recursive = path.components().any(|part| part.as_os_str() == "**");
