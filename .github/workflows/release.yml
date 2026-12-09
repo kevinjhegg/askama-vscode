@@ -41,18 +41,24 @@ jobs:
             os: windows-latest
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v5
-
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        # No step pushes, so the job's token is not left in .git/config for later steps (and the packages they install) to read.
         with:
+          persist-credentials: false
+
+      # Third-party actions are pinned to a commit, since this job builds the packages that are published. Pinned, the action no longer
+      # takes the toolchain from its branch name, so it is named.
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
           targets: ${{ matrix.rust }}
           components: clippy
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ${{ matrix.target }}
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
           cache: npm
@@ -79,7 +85,7 @@ jobs:
         working-directory: editors/vscode
         run: npm run compile && npm test
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: vsix-${{ matrix.target }}
           path: askama-vscode-${{ matrix.target }}-*.vsix
@@ -93,13 +99,16 @@ jobs:
     permissions:
       # To create the GitHub release.
       contents: write
+    # Each token is given only to the steps that publish with it, never to `npm ci`, whose packages' install scripts would see it.
     env:
-      VSCE_PAT: ${{ secrets.VSCE_PAT }}
-      OVSX_PAT: ${{ secrets.OVSX_PAT }}
+      HAS_OVSX_PAT: ${{ secrets.OVSX_PAT != '' }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        # No step pushes, so the job's token is not left in .git/config for later steps (and the packages they install) to read.
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
           cache: npm
@@ -114,7 +123,7 @@ jobs:
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: vsix-*
           merge-multiple: true
@@ -128,12 +137,16 @@ jobs:
       # --skip-duplicate lets a rerun of this job publish only what is missing.
       - name: Publish to the Visual Studio Marketplace
         working-directory: editors/vscode
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
         run: npx vsce publish --skip-duplicate --packagePath ../../dist/*.vsix
 
       # The Marketplace can accept a platform's package and then drop it, as it did for four of the five on the first release, while it
       # verifies a new extension. This waits for every platform to download and publishes again any that do not, three times at most.
       - name: Check that every platform downloads from the Marketplace
         working-directory: editors/vscode
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
         run: |
           gallery="https://marketplace.visualstudio.com/_apis/public/gallery/publishers/kevinhegg/vsextensions/askama-vscode/$VERSION/vspackage"
           missing() {
@@ -161,11 +174,14 @@ jobs:
           exit 1
 
       - name: Publish to Open VSX
-        if: env.OVSX_PAT != ''
+        if: env.HAS_OVSX_PAT == 'true'
         working-directory: editors/vscode
+        # ovsx reads the token from OVSX_PAT, which keeps it off the command line.
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
         run: |
           for vsix in ../../dist/*.vsix; do
-            npx ovsx publish "$vsix" -p "$OVSX_PAT" --skip-duplicate
+            npx ovsx publish "$vsix" --skip-duplicate
           done
 
       - name: Create the GitHub release

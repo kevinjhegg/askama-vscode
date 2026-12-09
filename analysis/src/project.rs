@@ -58,14 +58,21 @@ impl Visited {
     }
 }
 
+/// Keeps the first of `files` that are the same file, by canonical path: a file linked to many times is read once, not once per link.
+pub fn dedup_linked(files: &mut Vec<PathBuf>) {
+    let mut seen = HashSet::new();
+    files.retain(|file| seen.insert(file.canonicalize().unwrap_or_else(|_| file.clone())));
+}
+
 /// Every crate under a workspace folder: each directory with a `Cargo.toml`, not looking in hidden directories, `target` or `node_modules`,
-/// nor deeper than `MAX_DEPTH`, and entering each directory once.
+/// nor deeper than `MAX_DEPTH`, entering each directory once and at most `MAX_WALKED_FILES` directories in all (a link to `/` in the
+/// folder would otherwise have it search the whole disk).
 pub fn crates_under(folder: &Path) -> Vec<PathBuf> {
     /// How deep below the folder the search goes.
     const MAX_DEPTH: usize = 8;
     /// Adds the crates at and under `dir` to `found`.
     fn walk(dir: &Path, depth: usize, visited: &mut Visited, found: &mut Vec<PathBuf>) {
-        if !visited.enter(dir) {
+        if visited.0.len() >= MAX_WALKED_FILES || !visited.enter(dir) {
             return;
         }
         if dir.join("Cargo.toml").is_file() {

@@ -292,6 +292,9 @@ pub struct Project<'a> {
     read: &'a Reader<'a>,
     /// The texts read so far in this request, `None` for a file that could not be read.
     texts: RefCell<HashMap<PathBuf, Option<Arc<str>>>>,
+    /// The template each file read so far in this request extends, by path. Finding overrides follows every template's chain of parents,
+    /// and the parents are shared, so each is scanned once rather than once per template that extends it.
+    parents_named: RefCell<HashMap<PathBuf, Option<String>>>,
     /// What is known of the files on disk.
     cache: CacheRef<'a>,
 }
@@ -299,13 +302,13 @@ pub struct Project<'a> {
 impl<'a> Project<'a> {
     /// The templates of the crate `config` describes, read with `read`, with a file cache for this request only.
     pub fn new(config: &'a Config, read: &'a Reader<'a>) -> Self {
-        Self { config, read, texts: RefCell::default(), cache: CacheRef::Own(Box::default()) }
+        Self { config, read, texts: RefCell::default(), parents_named: RefCell::default(), cache: CacheRef::Own(Box::default()) }
     }
 
     /// Like `new`, keeping what is learned of the files in `cache`, which the caller keeps across requests and clears when a template file
     /// changes.
     pub fn with_cache(config: &'a Config, read: &'a Reader<'a>, cache: &'a Mutex<FileCache>) -> Self {
-        Self { config, read, texts: RefCell::default(), cache: CacheRef::Shared(cache) }
+        Self { config, read, texts: RefCell::default(), parents_named: RefCell::default(), cache: CacheRef::Shared(cache) }
     }
 
     /// The file cache, locked. It is never held while the reader runs or while another lock is taken.
@@ -574,11 +577,21 @@ impl<'a> Project<'a> {
         sites
     }
 
+    /// The name of the template `file`, whose text is `text`, extends, scanned once per request.
+    fn extends(&self, file: &Path, text: &str) -> Option<String> {
+        if let Some(name) = self.parents_named.borrow().get(file) {
+            return name.clone();
+        }
+        let name = extends(text, &self.tags(text));
+        self.parents_named.borrow_mut().insert(file.to_path_buf(), name.clone());
+        name
+    }
+
     /// The templates `file` extends, nearest first, with their text.
     fn parents(&self, file: &Path, text: &str) -> Vec<(PathBuf, Arc<str>)> {
         let mut chain: Vec<(PathBuf, Arc<str>)> = Vec::new();
         let mut current_file = file.to_path_buf();
-        let mut current_extends = extends(text, &self.tags(text));
+        let mut current_extends = self.extends(file, text);
         while chain.len() < MAX_PARENTS {
             let Some(name) = current_extends else {
                 break;
@@ -592,7 +605,7 @@ impl<'a> Project<'a> {
             let Some(parent_text) = self.read(&parent) else {
                 break;
             };
-            current_extends = extends(&parent_text, &self.tags(&parent_text));
+            current_extends = self.extends(&parent, &parent_text);
             chain.push((parent.clone(), parent_text));
             current_file = parent;
         }

@@ -185,7 +185,8 @@ fn raw_string_hashes(bytes: &[u8], from: usize) -> Option<usize> {
 fn raw_string_end(bytes: &[u8], from: usize, hashes: usize) -> usize {
     let mut at = from;
     while at < bytes.len() {
-        if bytes[at] == b'"' && bytes[at + 1..].iter().take(hashes).filter(|&&byte| byte == b'#').count() == hashes {
+        // `take_while` stops at the first byte that is not `#`, so each `"` costs only the hashes right after it, not `hashes` bytes.
+        if bytes[at] == b'"' && bytes[at + 1..].iter().take(hashes).take_while(|&&byte| byte == b'#').count() == hashes {
             return (at + 1 + hashes).min(bytes.len());
         }
         at += 1;
@@ -221,41 +222,60 @@ pub fn starting_at(tags: &[Tag], start: usize) -> Option<&Tag> {
 }
 
 /// The end of a comment, which may contain nested comments.
+///
+/// The next opener and the next closer are each looked for again only once the scan has passed them, so the text is read once however the
+/// comments nest. (Looking for the closer again after every opener read the rest of the text once per opener.)
 fn comment_end(source: &str, from: usize, open: &str, close: &str) -> (usize, bool) {
+    let find = |what: &str, at: usize| source[at..].find(what).map(|offset| at + offset);
     let mut depth = 1;
-    let mut at = from;
-    while let Some(close_at) = source[at..].find(close).map(|offset| at + offset) {
-        // A nested opener counts only before this closer, so the search stops there.
-        if let Some(open_at) = source[at..close_at].find(open).map(|offset| at + offset) {
+    let mut next_open = find(open, from);
+    let mut next_close = find(close, from);
+    while let Some(close_at) = next_close {
+        // A nested opener counts only if it ends by this closer.
+        if let Some(open_at) = next_open.filter(|&open_at| open_at + open.len() <= close_at) {
             depth += 1;
-            at = open_at + open.len();
+            next_open = find(open, open_at + open.len());
             continue;
         }
         depth -= 1;
-        at = close_at + close.len();
+        let at = close_at + close.len();
         if depth == 0 {
             return (at, true);
+        }
+        next_close = find(close, at);
+        if next_open.is_some_and(|open_at| open_at < at) {
+            next_open = find(open, at);
         }
     }
     (source.len(), false)
 }
 
 /// Where the `endraw` tag after a `raw` tag starts, or the end of the text.
+///
+/// Each block opener is checked for `endraw` and the block closer right after it, as Askama looks for it, without reading the rest of the
+/// tag. (Reading each opener's tag to its end read the rest of the text once per opener when none was closed.)
 fn endraw_start(source: &str, from: usize, syntax: &Syntax<'_>) -> usize {
     let mut at = from;
     while let Some(offset) = source[at..].find(syntax.block_start) {
         let start = at + offset;
         let after_open = start + syntax.block_start.len();
-        let (end, closed) = tag_end(source, after_open, syntax.block_end);
-        let inner_end = if closed { end - syntax.block_end.len() } else { end };
-        let inner = trim_markers(source, after_open..inner_end);
-        let tag = Tag { kind: TagKind::Block, range: start..end, inner, closed };
-        if tag.keyword(source) == "endraw" {
+        if is_endraw(&source[after_open..], syntax.block_end) {
             return start;
         }
         at = after_open;
     }
     source.len()
+}
+
+/// Whether `rest`, the text after a block opener, is ` endraw %}`: the keyword alone, with whitespace and markers, then `close`.
+fn is_endraw(rest: &str, close: &str) -> bool {
+    const MARKERS: [char; 3] = ['-', '+', '~'];
+    let rest = rest.strip_prefix(MARKERS).unwrap_or(rest).trim_start();
+    let Some(rest) = rest.strip_prefix("endraw") else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    rest.strip_prefix(MARKERS).unwrap_or(rest).starts_with(close)
 }
 
 /// `range` without a whitespace marker (`-`, `+`, `~`) at either end and without the whitespace inside it.
@@ -323,6 +343,34 @@ mod tests {
         let found = tags("{% raw %}{% if %}{{ x {% endraw %}{{ y }}");
         let kinds: Vec<&str> = found.iter().map(|tag| tag.1).collect();
         assert_eq!(kinds, ["{% raw %}", "{% endraw %}", "{{ y }}"]);
+    }
+
+    #[test]
+    fn finds_endraw_with_markers_and_past_unclosed_tags() {
+        let kinds = |source| tags(source).into_iter().map(|tag| tag.1).collect::<Vec<_>>();
+        assert_eq!(kinds("{% raw %}a{%- endraw ~%}b"), ["{% raw %}", "{%- endraw ~%}"]);
+        assert_eq!(kinds("{% raw %}{% \"x {% endraw %}"), ["{% raw %}", "{% endraw %}"]);
+        assert_eq!(kinds("{% raw %}{% endrawn %}"), ["{% raw %}"]);
+    }
+
+    /// Text a quadratic scan would take minutes on, and the time a linear one needs, with plenty to spare for a slow debug build.
+    const SLOW: std::time::Duration = std::time::Duration::from_secs(5);
+
+    #[test]
+    fn scans_in_linear_time() {
+        let cases = [
+            // Many block openers after `raw`, none closed.
+            format!("{{% raw %}}{}", "{%".repeat(500_000)),
+            // Many nested comment openers before one closer far away.
+            format!("{}#}}", "{#".repeat(500_000)),
+            // A raw string with many hashes, then many quotes.
+            format!("{{{{ r{}\"{} }}}}", "#".repeat(100_000), "\"".repeat(100_000)),
+        ];
+        for source in cases {
+            let started = std::time::Instant::now();
+            scan(&source, &default_syntax());
+            assert!(started.elapsed() < SLOW, "{:?} took {:?}", &source[..20], started.elapsed());
+        }
     }
 
     #[test]

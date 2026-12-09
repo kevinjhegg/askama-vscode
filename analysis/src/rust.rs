@@ -205,10 +205,11 @@ fn merge(files: &[Arc<FileFacts>]) -> CrateFacts {
 /// How deep below `src` the search for Rust files goes, against symbolic link cycles.
 const MAX_DEPTH: usize = 16;
 
-/// Every `.rs` file under `dir`, sorted by path.
+/// Every `.rs` file under `dir`, sorted by path, each file once however many links lead to it.
 fn rust_files(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     collect_rust_files(dir, 0, &mut Visited::default(), &mut files);
+    crate::project::dedup_linked(&mut files);
     files
 }
 
@@ -238,16 +239,144 @@ fn collect_rust_files(dir: &Path, depth: usize, visited: &mut Visited, files: &m
     }
 }
 
-/// Reads one Rust file's facts. `None` when it cannot be read or parsed.
+/// The deepest `read_file` lets `syn` go, as `nesting` estimates it. Hand-written code stays far below; the largest estimate among the 30,000
+/// files of a cargo registry was about 4,000, for a table of `|` patterns.
+const MAX_NESTING: usize = 8192;
+
+/// The stack of the thread a Rust file is parsed on. `syn` recurses once per level of nesting and takes up to 47 KB a level in a debug
+/// build (a nested generic type, `Vec<Vec<…>>`) and 6 KB in a release build, so `MAX_NESTING` levels fit in either. The stack is reserved
+/// address space, used only as deep as the parse goes.
+const PARSE_STACK_SIZE: usize = 512 * 1024 * 1024;
+
+/// Reads one Rust file's facts. `None` when it cannot be read or parsed, or nests deeper than `MAX_NESTING`.
+///
+/// A stack overflow aborts the whole server, which no panic handler can catch, and `syn` recurses as deep as the code nests: a 20 KB file of
+/// nested parentheses overflows an 8 MB stack. So the nesting is estimated first, from the tokens alone, which `proc-macro2` reads without
+/// recursing, and the file is parsed on a thread whose stack is known to hold that much. The thread also frees what `proc-macro2` keeps of
+/// every file it reads to give spans their lines and columns, which a long-lived thread would hold on to.
 fn read_file(file: &Path) -> Option<FileFacts> {
     let source = crate::project::read_text(file)?;
-    let parsed = syn::parse_file(&source).ok()?;
-    let lines = LineIndex::new(&source);
+    if nesting(&source)? > MAX_NESTING {
+        return None;
+    }
+    let file = file.to_path_buf();
+    std::thread::Builder::new()
+        .name("askama-rust-parse".to_owned())
+        .stack_size(PARSE_STACK_SIZE)
+        .spawn(move || parse_file(&file, &source))
+        .ok()?
+        .join()
+        .ok()?
+}
+
+/// An upper estimate of how deep `syn` recurses to parse `source`, or `None` if it is not Rust's tokens.
+///
+/// `syn` recurses into every delimited group, and within one into each nested construct: a prefix operator (`!!x`, `& &T`), `return
+/// return x`, a closure's body, a generic argument (`Vec<Vec<u8>>`). Each level takes at least one token, so the tokens since the last point
+/// where nesting must start again bound how deep it is there. A `;` ends a statement, a `=>` a match arm's pattern, and a `{…}` group an
+/// item or a block; a `,` ends a list element, unless it is inside `<…>`, where generic arguments nest past commas (`HashMap<u8, Vec<…>>`),
+/// or between the bars of a closure's parameters (`|a, b| |c, d| …`), taken to be after an odd number of `|`. An attribute (`#[…]`, `#![…]`, and so each line of a doc comment) adds nothing. The estimate at a token is the tokens counted so far in
+/// its group, plus those of every group it is in and one for each of those groups.
+fn nesting(source: &str) -> Option<usize> {
+    use proc_macro2::{Delimiter, Spacing, TokenTree};
+
+    /// One group being read.
+    struct Frame {
+        /// Its tokens not read yet.
+        tokens: proc_macro2::token_stream::IntoIter,
+        /// The estimate where it starts.
+        base: usize,
+        /// The tokens since nesting last started again.
+        run: usize,
+        /// How many `<` are open.
+        angles: usize,
+        /// Whether an odd number of `|` came since the run started again.
+        bars: bool,
+        /// The previous token, when it is a punctuation character joined to the next (the `-` of `->`, the `=` of `=>`).
+        joint: Option<char>,
+        /// While an attribute is read, from its `#`: the run before it, to go back to after it.
+        attribute: Option<usize>,
+    }
+
+    impl Frame {
+        /// Where nesting must start again: at the end of a statement or a match arm's pattern.
+        fn start_again(&mut self) {
+            self.run = 0;
+            self.angles = 0;
+            self.bars = false;
+        }
+    }
+
+    // `syn::parse_file` skips these two before reading tokens.
+    let mut text = source.strip_prefix('\u{feff}').unwrap_or(source);
+    if text.starts_with("#!") && !text.starts_with("#![") {
+        text = text.find('\n').map_or("", |newline| &text[newline..]);
+    }
+    let tokens: proc_macro2::TokenStream = text.parse().ok()?;
+    let mut deepest = 0;
+    let mut stack = vec![Frame { tokens: tokens.into_iter(), base: 0, run: 0, angles: 0, bars: false, joint: None, attribute: None }];
+    while let Some(frame) = stack.last_mut() {
+        let Some(token) = frame.tokens.next() else {
+            stack.pop();
+            continue;
+        };
+        frame.run += 1;
+        deepest = deepest.max(frame.base + frame.run);
+        let joint = frame.joint.take();
+        let attribute = frame.attribute.take();
+        match token {
+            TokenTree::Group(group) => {
+                let inner = Frame {
+                    tokens: group.stream().into_iter(),
+                    base: frame.base + frame.run + 1,
+                    run: 0,
+                    angles: 0,
+                    bars: false,
+                    joint: None,
+                    attribute: None,
+                };
+                if group.delimiter() == Delimiter::Brace {
+                    frame.run = 0;
+                    frame.bars = false;
+                } else if let Some(before) = attribute
+                    && group.delimiter() == Delimiter::Bracket
+                {
+                    frame.run = before;
+                }
+                stack.push(inner);
+            }
+            TokenTree::Punct(punct) => {
+                match punct.as_char() {
+                    '#' => frame.attribute = Some(frame.run - 1),
+                    // The `!` of an inner attribute, `#![…]`.
+                    '!' if attribute.is_some() => frame.attribute = attribute,
+                    ';' => frame.start_again(),
+                    ',' if frame.angles == 0 && !frame.bars => frame.run = 0,
+                    '|' => frame.bars = !frame.bars,
+                    '<' => frame.angles += 1,
+                    '>' if joint == Some('=') => frame.start_again(),
+                    '>' if joint != Some('-') => frame.angles = frame.angles.saturating_sub(1),
+                    _ => {}
+                }
+                if punct.spacing() == Spacing::Joint {
+                    frame.joint = Some(punct.as_char());
+                }
+            }
+            TokenTree::Ident(_) | TokenTree::Literal(_) => {}
+        }
+    }
+    Some(deepest)
+}
+
+/// Parses one Rust file's text and reads its facts. `None` when it does not parse.
+fn parse_file(file: &Path, source: &str) -> Option<FileFacts> {
+    let parsed = syn::parse_file(source).ok()?;
+    let lines = LineIndex::new(source);
     let whole_file_is_filters = file.file_stem().is_some_and(|stem| stem == "filters")
         || (file.file_stem().is_some_and(|stem| stem == "mod") && file.parent().and_then(Path::file_name).is_some_and(|dir| dir == "filters"));
     let mut facts = FileFacts::default();
     let file: Arc<Path> = Arc::from(file);
-    collect(&parsed.items, whole_file_is_filters, &Reader { file, source: &source, lines: &lines }, &mut facts);
+    collect(&parsed.items, whole_file_is_filters, &Reader { file, source, lines: &lines }, &mut facts);
     Some(facts)
 }
 
@@ -493,5 +622,57 @@ struct NotATemplate { y: u8 }
         let names: Vec<&str> = page.members.iter().map(|member| member.name.as_str()).collect();
         assert_eq!(names, ["title", "order"]);
         assert!(facts.filters.find("dollars").is_some());
+    }
+
+    /// The file with the most levels of a construct, `prefix open… inner …close suffix`, that `nesting` lets through.
+    fn deepest_allowed(prefix: &str, open: &str, inner: &str, close: &str, suffix: &str) -> String {
+        let make = |levels: usize| format!("{prefix}{}{inner}{}{suffix}", open.repeat(levels), close.repeat(levels));
+        let (mut low, mut high) = (1, MAX_NESTING + 1);
+        while low + 1 < high {
+            let middle = usize::midpoint(low, high);
+            if nesting(&make(middle)).is_some_and(|estimate| estimate <= MAX_NESTING) {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        make(low)
+    }
+
+    #[test]
+    fn deep_nesting_is_skipped_or_parsed_without_overflowing() {
+        let dir = TempDir::new();
+        // Far too deep: skipped before `syn` sees it. Parsed on an ordinary stack, this aborts the process.
+        let parens = format!("fn f() {{ {}1{} }}", "(".repeat(100_000), ")".repeat(100_000));
+        assert!(nesting(&parens).is_some_and(|estimate| estimate > MAX_NESTING));
+        dir.write("src/parens.rs", &parens);
+        assert!(read_file(&dir.path("src/parens.rs")).is_none());
+        // As deep as the estimate allows, each of the constructs `syn` needs the most stack for: parsed on the parse thread's stack, even in
+        // a debug build.
+        let constructs = [
+            ("type T = ", "Vec<", "u8", ">", ";"),
+            ("type T = ", "& ", "u8", "", ";"),
+            ("", "mod m { ", "", "}", ""),
+            ("fn f() { ", "{", "", "}", " }"),
+            ("fn f() { ", "(", "1", ")", " }"),
+            ("fn f() { ", "|a, b| ", "1", "", " }"),
+            ("fn f() { ", "return ", "1", "", " }"),
+            ("fn f() { ", "!", "x", "", " }"),
+        ];
+        for (prefix, open, inner, close, suffix) in constructs {
+            dir.write("src/deep.rs", &deepest_allowed(prefix, open, inner, close, suffix));
+            assert!(read_file(&dir.path("src/deep.rs")).is_some(), "{open}");
+        }
+    }
+
+    #[test]
+    fn ordinary_code_nests_shallowly() {
+        assert!(nesting(MAIN).is_some_and(|estimate| estimate < 100));
+        // A long module doc comment is one attribute per line, which counts for nothing.
+        let documented = format!("{}fn f() {{}}\n", "//! A line of documentation.\n".repeat(10_000));
+        assert!(nesting(&documented).is_some_and(|estimate| estimate < 10));
+        // A large table is one long list, which starts again at each comma.
+        let table = format!("const T: [(u32, &str); 10000] = [{}];\n", "(1, \"a\"), ".repeat(10_000));
+        assert!(nesting(&table).is_some_and(|estimate| estimate < 20));
     }
 }

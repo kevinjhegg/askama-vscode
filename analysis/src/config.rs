@@ -13,8 +13,14 @@ use crate::project::{MAX_WALKED_FILES, Visited};
 /// The file name Askama reads its configuration from.
 pub const CONFIG_FILE_NAME: &str = "askama.toml";
 
-/// The most template directories one `dirs` pattern expands to.
+/// The most template directories a configuration has, its globs expanded.
 const MAX_TEMPLATE_DIRS: usize = 64;
+
+/// The most directories the expansion of one `dirs` glob looks in.
+const MAX_GLOB_DIRS: usize = 10_000;
+
+/// How deep below its fixed part the expansion of a `dirs` glob with `**` goes.
+const MAX_GLOB_DEPTH: usize = 16;
 
 /// The name of the syntax Askama defines itself, with the default delimiters.
 const DEFAULT_SYNTAX_NAME: &str = "default";
@@ -143,7 +149,7 @@ impl Config {
 
         if let Some(general) = raw.general {
             if let Some(dirs) = general.dirs {
-                config.dirs = dirs.iter().flat_map(|dir| expand_dir(crate_root, dir)).collect();
+                config.dirs = dirs.iter().flat_map(|dir| expand_dir(crate_root, dir)).take(MAX_TEMPLATE_DIRS).collect();
             }
             if let Some(default_syntax) = general.default_syntax {
                 config.default_syntax = default_syntax;
@@ -198,7 +204,7 @@ impl Config {
         beside.into_iter().chain(self.dirs.iter().map(|dir| dir.join(name))).find(|path| path.is_file())
     }
 
-    /// Every file in the template directories, each once, in a stable order: going at most `MAX_DEPTH` directories deep, entering each
+    /// Every file in the template directories, each once however many links lead to it, in a stable order: going at most `MAX_DEPTH` directories deep, entering each
     /// directory once (a symbolic link back to one already walked is skipped), and stopping at `MAX_WALKED_FILES`.
     pub fn template_files(&self) -> Vec<PathBuf> {
         /// How deep below a template directory the walk goes.
@@ -231,8 +237,8 @@ impl Config {
         for dir in &self.dirs {
             walk(dir, 0, &mut visited, &mut files);
         }
-        let mut seen = std::collections::HashSet::new();
-        files.retain(|file| seen.insert(file.clone()));
+        // The same file through two directories, or through links: read once.
+        crate::project::dedup_linked(&mut files);
         files
     }
 }
@@ -255,16 +261,71 @@ pub fn default_syntax() -> Syntax<'static> {
 /// One `dirs` entry, relative to the crate root. Askama expands an entry with `*` as a glob.
 fn expand_dir(crate_root: &Path, dir: &str) -> Vec<PathBuf> {
     let path = crate_root.join(dir);
-    if dir.contains('*')
-        && let Some(pattern) = path.to_str()
-        && let Ok(matches) = glob::glob(pattern)
-    {
-        // A crate has a few template directories. The limit stops the expansion of a pattern like `/**`, which names every directory on the
-        // disk, early rather than walking all of them.
-        matches.filter_map(Result::ok).filter(|path| path.is_dir()).take(MAX_TEMPLATE_DIRS).collect()
-    } else {
-        vec![path]
+    match path.to_str().filter(|_| dir.contains('*')).map(glob::Pattern::new) {
+        Some(Ok(pattern)) => expand_glob(&path, &pattern),
+        _ => vec![path],
     }
+}
+
+/// The directories matching a `dirs` glob, in path order.
+///
+/// The `glob` crate's own walk follows symbolic links with no check for cycles, so two links back to a directory make it walk on and on
+/// (twice as many paths at each level). This walk starts at the pattern's fixed part, enters each directory once (`Visited`), goes no deeper
+/// than the pattern can match, and looks in at most `MAX_GLOB_DIRS` directories.
+fn expand_glob(path: &Path, pattern: &glob::Pattern) -> Vec<PathBuf> {
+    /// Adds the directories under `dir` that match to `found`, while the budget of directories to look in lasts.
+    fn walk(dir: &Path, depth: usize, state: &mut GlobWalk<'_>) {
+        if state.budget == 0 || !state.visited.enter(dir) {
+            return;
+        }
+        state.budget -= 1;
+        if state.pattern.matches_path_with(dir, state.options) {
+            state.found.push(dir.to_path_buf());
+        }
+        if depth == state.max_depth {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut dirs: Vec<PathBuf> = entries.filter_map(|entry| entry.ok().map(|entry| entry.path())).filter(|path| path.is_dir()).collect();
+        dirs.sort();
+        for sub in dirs {
+            walk(&sub, depth + 1, state);
+        }
+    }
+    /// The state of one expansion.
+    struct GlobWalk<'a> {
+        /// The glob.
+        pattern: &'a glob::Pattern,
+        /// How it matches: `*` stays within one part of a path, as in the `glob` crate's own walk.
+        options: glob::MatchOptions,
+        /// How deep below the fixed part a match can be.
+        max_depth: usize,
+        /// How many more directories may be looked in.
+        budget: usize,
+        /// The directories entered.
+        visited: Visited,
+        /// The matches.
+        found: Vec<PathBuf>,
+    }
+    let is_glob = |part: &std::path::Component<'_>| part.as_os_str().to_str().is_none_or(|part| part.contains(['*', '?', '[']));
+    let fixed: PathBuf = path.components().take_while(|part| !is_glob(part)).collect();
+    let parts_after = path.components().count() - fixed.components().count();
+    let recursive = path.components().any(|part| part.as_os_str() == "**");
+    let mut state = GlobWalk {
+        pattern,
+        options: glob::MatchOptions { require_literal_separator: true, ..glob::MatchOptions::new() },
+        max_depth: if recursive { MAX_GLOB_DEPTH } else { parts_after },
+        budget: MAX_GLOB_DIRS,
+        visited: Visited::default(),
+        found: Vec::new(),
+    };
+    walk(&fixed, 0, &mut state);
+    let mut found = state.found;
+    found.sort();
+    found.truncate(MAX_TEMPLATE_DIRS);
+    found
 }
 
 #[cfg(test)]
@@ -332,6 +393,48 @@ mod tests {
         let mut dirs = config.dirs().to_vec();
         dirs.sort();
         assert_eq!(dirs, [dir.path("templates/a"), dir.path("templates/b")]);
+    }
+
+    #[test]
+    fn expands_globs_as_the_glob_crate_does() {
+        let dir = TempDir::new();
+        for file in ["a/x/t.html", "a/y/z/t.html", "a-b/t.html", "b/x/t.html", ".hidden/x/t.html", "a/file"] {
+            dir.write(file, "");
+        }
+        for pattern in ["*", "a/*", "*/x", "a/**", "**/x", "a/**/z", "?-b", "[ab]/x", "*/*/*", "a/*/z/**"] {
+            let full = dir.path(pattern);
+            let expected: Vec<PathBuf> =
+                glob::glob(full.to_str().unwrap()).unwrap().filter_map(Result::ok).filter(|path| path.is_dir()).collect();
+            assert_eq!(expand_glob(&full, &glob::Pattern::new(full.to_str().unwrap()).unwrap()), expected, "{pattern}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn expands_globs_through_link_cycles_in_bounded_time() {
+        use std::os::unix::fs::symlink;
+        let dir = TempDir::new();
+        dir.write("Cargo.toml", "");
+        dir.write("templates/zz/t.html", "");
+        // Two links back up at each level: the `glob` crate walks 2^depth paths, until the operating system refuses the path.
+        symlink(dir.path("templates"), dir.path("templates/x")).unwrap();
+        symlink(dir.path("templates"), dir.path("templates/y")).unwrap();
+        let started = std::time::Instant::now();
+        let config = Config::parse(&dir.path(""), "[general]\ndirs = [\"templates/**/zz*\"]").unwrap();
+        assert_eq!(config.dirs(), [dir.path("templates/zz")]);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lists_a_file_linked_many_times_once() {
+        use std::os::unix::fs::symlink;
+        let dir = TempDir::new();
+        dir.write("templates/base.html", "");
+        for index in 0..5 {
+            symlink(dir.path("templates/base.html"), dir.path(&format!("templates/link{index}.html"))).unwrap();
+        }
+        assert_eq!(Config::default_for(&dir.path("")).template_files(), [dir.path("templates/base.html")]);
     }
 
     #[test]
