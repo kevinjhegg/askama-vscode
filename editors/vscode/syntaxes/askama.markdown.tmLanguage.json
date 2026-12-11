@@ -1,0 +1,6 @@
+{
+  "$comment": "Askama in a Markdown file's html code blocks. VS Code's Markdown grammar gives a fence's content the scope meta.embedded.block.html, so this injection is limited to it: Askama syntax in prose stays plain. The rules are askama.injection's.",
+  "scopeName": "askama.markdown.injection",
+  "injectionSelector": "L:meta.embedded.block.html -comment.block.askama -meta.raw.askama -meta.embedded.expression.askama -meta.embedded.statement.askama",
+  "patterns": [{ "include": "askama.injection" }]
+}

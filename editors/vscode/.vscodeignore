@@ -1,6 +1,8 @@
 # The VSIX holds the bundled client (out/extension.js, which contains the rest of out/), the
-# server (server/), the grammars, the snippets and the manifest. Everything else stays out.
+# server (server/), the grammars, the snippets, the Markdown preview's stylesheet (media/) and the manifest. Everything else stays out.
 src/**
+# The build script for Markdown Preview Enhanced's parser.js, which is installed by hand from editors/markdown-preview-enhanced.
+scripts/**
 test/**
 node_modules/**
 out/**

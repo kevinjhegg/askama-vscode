@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "askama-analysis"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "askama_parser",
  "glob",
@@ -17,7 +17,7 @@ dependencies = [
 
 [[package]]
 name = "askama-lsp"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "askama-analysis",
  "futures",

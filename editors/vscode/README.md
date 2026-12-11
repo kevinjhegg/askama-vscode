@@ -8,6 +8,8 @@ Templates stay HTML, so VS Code's own HTML support and any extension that works 
 
 **Highlighting.** Askama's tags, keywords, filters, variables and comments inside HTML, including inside attribute values, and htmx attributes (`hx-*`) in their own color. Snippets for the block tags (`for`, `if`, `block`, `macro`, `match` and more), also as `%for`, `%if` and so on.
 
+**Templates quoted in Markdown.** When a Markdown file quotes a template in a code block marked `html`, its Askama and htmx are colored as they are in a template, both in the editor and in VS Code's Markdown preview. Nothing needs setting up. Markdown Preview Enhanced has a preview of its own, which needs two files: see [Markdown Preview Enhanced](#markdown-preview-enhanced) below.
+
 **Errors as you type.** Syntax errors from Askama's own parser, where the compiler would report them. Mistakes in `askama.toml`. Warnings for a template path that does not exist, a filter that is neither built in nor the crate's own, and a variable that is neither bound in the template nor a field of its struct. While the private rust-analyzer runs (see Requirements), unknown fields and methods deep in an expression (`order.customer.mail`) are errors too.
 
 **Outline, folding and selection.** Blocks, loops and conditions in the Outline and breadcrumbs, a fold for each branch, and Expand Selection from a name out to its tag and block.
@@ -17,6 +19,18 @@ Templates stay HTML, so VS Code's own HTML support and any extension that works 
 **Completion and hover.** The struct's fields and methods, the template's own names (`for` variables, `loop`, `let`, macro arguments, `match` and `if let` patterns, a call block's parameters), filters with their signatures, tag keywords with the closing tag first, and, through rust-analyzer, the members of any value: `{{ order.customer.` lists `Customer`'s fields with their types, and calls and indexing work too (`order.items.first().`, `order.items[i].`). Hover shows types and documentation. Rename Symbol renames a name the template binds across its uses.
 
 **Editing.** In templates only: Cmd+/ (Ctrl+/) comments lines with `{# … #}`, typing `{%`, `{{` or `{#` adds its closer, and **Askama: Surround with Tag** wraps a selection in a block tag pair.
+
+## Markdown Preview Enhanced
+
+The [Markdown Preview Enhanced](https://marketplace.visualstudio.com/items?itemName=shd101wyy.markdown-preview-enhanced) extension draws its preview with its own engine, which this extension cannot reach. It reads customizations from a settings folder of its own. Put two files from this repository there and it colors Askama and htmx too:
+
+1. Download [`parser.js`](https://github.com/kevinjhegg/askama-vscode/blob/main/editors/markdown-preview-enhanced/parser.js) and [`style.less`](https://github.com/kevinjhegg/askama-vscode/blob/main/editors/markdown-preview-enhanced/style.less).
+2. Open Markdown Preview Enhanced's settings folder. It is `~/.local/state/crossnote` on macOS and Linux (`$XDG_CONFIG_HOME/.crossnote` if that variable is set), and `%USERPROFILE%\.crossnote` on Windows, unless its `markdown-preview-enhanced.configPath` setting names another. Create the folder if it does not exist.
+3. Put the downloaded `parser.js` in the folder, in place of any `parser.js` there. If you have added hooks of your own to that file, merge the two instead.
+4. Add the contents of the downloaded `style.less` to the end of the folder's `style.less`, or put the file there if it has none.
+5. Run **Developer: Reload Window**.
+
+The colors suit Markdown Preview Enhanced's default light preview theme. To color one workspace only, put the two files in a `.crossnote` folder at the workspace's root instead.
 
 ## Requirements
 

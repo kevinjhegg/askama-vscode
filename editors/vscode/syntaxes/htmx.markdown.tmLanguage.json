@@ -1,0 +1,6 @@
+{
+  "$comment": "htmx attributes in a Markdown file's html code blocks, limited to them as askama.markdown.injection is. The rules are htmx.injection's.",
+  "scopeName": "htmx.markdown.injection",
+  "injectionSelector": "L:meta.embedded.block.html meta.tag -meta.attribute -comment -meta.embedded.expression.askama -meta.embedded.statement.askama",
+  "patterns": [{ "include": "htmx.injection" }]
+}

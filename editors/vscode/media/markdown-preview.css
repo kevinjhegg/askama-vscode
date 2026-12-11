@@ -1,0 +1,23 @@
+/* Askama and htmx in the Markdown preview's html code blocks (src/markdown.ts marks them). The colors follow VS Code's Default Dark
+   Modern and Default Light Modern themes, since the preview cannot read the editor theme's token colors. */
+
+.vscode-dark .askama-delimiter, .vscode-high-contrast .askama-delimiter { color: #569cd6; }
+.vscode-dark .askama-keyword, .vscode-high-contrast .askama-keyword { color: #c586c0; }
+.vscode-dark .askama-variable, .vscode-dark .askama-property,
+.vscode-high-contrast .askama-variable, .vscode-high-contrast .askama-property { color: #9cdcfe; }
+.vscode-dark .askama-function, .vscode-dark .askama-filter,
+.vscode-high-contrast .askama-function, .vscode-high-contrast .askama-filter { color: #dcdcaa; }
+.vscode-dark .askama-namespace, .vscode-dark .askama-htmx,
+.vscode-high-contrast .askama-namespace, .vscode-high-contrast .askama-htmx { color: #4ec9b0; }
+.vscode-dark .askama-string, .vscode-high-contrast .askama-string { color: #ce9178; }
+.vscode-dark .askama-number, .vscode-high-contrast .askama-number { color: #b5cea8; }
+.vscode-dark .askama-comment, .vscode-high-contrast .askama-comment { color: #6a9955; }
+
+.vscode-light .askama-delimiter { color: #0000ff; }
+.vscode-light .askama-keyword { color: #af00db; }
+.vscode-light .askama-variable, .vscode-light .askama-property { color: #001080; }
+.vscode-light .askama-function, .vscode-light .askama-filter { color: #795e26; }
+.vscode-light .askama-namespace, .vscode-light .askama-htmx { color: #267f99; }
+.vscode-light .askama-string { color: #a31515; }
+.vscode-light .askama-number { color: #098658; }
+.vscode-light .askama-comment { color: #008000; }

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.2 (2026-12-11)
+
+Markdown files that quote template code in an `html` code block now show its Askama and htmx in color, as a template does. This works in the editor and in VS Code's Markdown preview. Markdown Preview Enhanced shows the same colors once you copy two files into its settings folder (see `editors/markdown-preview-enhanced/README.md` in the repository).
+
+### Added
+
+- Askama and htmx are highlighted inside a Markdown file's `html` code blocks, as they are in a template, so documentation that quotes a template reads the same as the template. Askama syntax in the Markdown prose and in other code blocks stays plain.
+- The Markdown preview colors Askama and htmx in `html` code blocks too. The preview cannot read the editor theme's colors, so it uses those of VS Code's default light and dark themes.
+- `editors/markdown-preview-enhanced` holds a `parser.js` and a `style.less` that do the same for Markdown Preview Enhanced's preview, which renders with its own engine. Its README says how to install them.
+
 ## 1.0.1 (2026-12-09)
 
 A security and robustness release. A repository crafted to attack the extension could stop or stall the language server; it no longer can.

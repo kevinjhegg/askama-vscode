@@ -1,6 +1,9 @@
 // The VS Code side of the Askama extension. It finds the askama-lsp executable, starts it and tells it which files are templates. Every
 // language feature lives in the server. Rust files are sent too, for the features that go from a template struct to its template.
 //
+// The client also colors Askama and htmx in the Markdown preview's html code blocks (markdown.ts), through the `extendMarkdownIt` that
+// `activate` returns. The preview activates the extension for it.
+//
 // The client's own part is Askama editing in templates (editing.ts): comment toggling with `{# #}`, auto-closing of `{%`, `{{` and `{#`,
 // and Surround with Tag. Templates keep the `html` language, so these are added here, limited to template files, rather than in a language
 // configuration, which would apply to every HTML file.
@@ -14,10 +17,11 @@ import {
   ServerOptions,
 } from "vscode-languageclient/node";
 import { SURROUND_TAGS, autoClose, surround, toggleComment } from "./editing.js";
+import { extendMarkdownIt } from "./markdown.js";
 
 let client: LanguageClient | undefined;
 
-export async function activate(context: vscode.ExtensionContext): Promise<void> {
+export async function activate(context: vscode.ExtensionContext): Promise<{ extendMarkdownIt: typeof extendMarkdownIt }> {
   context.subscriptions.push(
     vscode.commands.registerCommand("askama.restartServer", async () => {
       await stopClient();
@@ -32,6 +36,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.workspace.onDidChangeTextDocument(closeTag),
   );
   await startClient(context);
+  return { extendMarkdownIt };
 }
 
 export async function deactivate(): Promise<void> {

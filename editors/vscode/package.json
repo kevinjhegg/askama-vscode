@@ -2,7 +2,7 @@
   "name": "askama-vscode",
   "displayName": "Askama IntelliSense",
   "description": "Highlighting, navigation and completion for Askama templates in Rust projects.",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "publisher": "kevinhegg",
   "private": true,
   "license": "MIT",
@@ -101,7 +101,28 @@
         "embeddedLanguages": {
           "meta.embedded.inline.js": "javascript"
         }
+      },
+      {
+        "scopeName": "askama.markdown.injection",
+        "path": "./syntaxes/askama.markdown.tmLanguage.json",
+        "injectTo": [
+          "text.html.markdown"
+        ]
+      },
+      {
+        "scopeName": "htmx.markdown.injection",
+        "path": "./syntaxes/htmx.markdown.tmLanguage.json",
+        "injectTo": [
+          "text.html.markdown"
+        ],
+        "embeddedLanguages": {
+          "meta.embedded.inline.js": "javascript"
+        }
       }
+    ],
+    "markdown.markdownItPlugins": true,
+    "markdown.previewStyles": [
+      "./media/markdown-preview.css"
     ],
     "snippets": [
       {
@@ -135,7 +156,8 @@
   "scripts": {
     "compile": "tsc -p .",
     "watch": "tsc -watch -p .",
-    "test": "vscode-tmgrammar-test -c -g test/grammar/vendor/html.tmLanguage.json -g test/grammar/vendor/html-derivative.tmLanguage.json -g test/grammar/vendor/source.js.stub.json -g test/grammar/vendor/source.css.stub.json \"test/grammar/*.test.html\" && node --test out/editing.test.js",
+    "test": "vscode-tmgrammar-test -c -g test/grammar/vendor/html.tmLanguage.json -g test/grammar/vendor/html-derivative.tmLanguage.json -g test/grammar/vendor/source.js.stub.json -g test/grammar/vendor/source.css.stub.json -g test/grammar/vendor/markdown.tmLanguage.json \"test/grammar/*.test.html\" \"test/grammar/*.test.md\" && node --test out/editing.test.js out/markdown.test.js out/mpe.test.js",
+    "mpe": "node scripts/build-mpe-parser.mjs",
     "package": "sh ../../scripts/package.sh",
     "bundle": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --target=node20 --minify",
     "vscode:prepublish": "npm run bundle"
